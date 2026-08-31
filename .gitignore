@@ -1,0 +1,26 @@
+.env
+
+# model checkpoints / downloaded artifacts (large, re-downloadable)
+sam3.pt
+*.pt
+face_landmarker.task
+*.task
+
+# nested clone of facebookresearch/sam3 (its own git repo, not a submodule)
+sam3/
+
+# repurposed as an HF cache dir during earlier debugging
+content/
+
+# python
+__pycache__/
+*.pyc
+
+# ultralytics prediction outputs
+runs/
+
+# archived/superseded notebooks
+old-version/
+
+# cleft-lip reference images (identifiable, kept local-only)
+data/
