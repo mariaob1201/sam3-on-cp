@@ -5,8 +5,8 @@ This repository provides a pipeline for comparing two foundation-model approache
 ## References
 
 Datasets:
-1) https://www.nature.com/articles/s41598-025-86588-6 from Nature
-2)
+1) CLP-NC: Comprehensive Dataset for Machine Learning-Based Morphological Analysis of Cleft Lip and Palate Variants Using Multimodal Medical Imaging
+2) https://www.nature.com/articles/s41598-025-86588-6 from Nature
 
 References:
 1) https://github.com/Stanford-AIMI/MASS Uses SAM2 to propagate images from 2D to 3D and learn representations of such data Venue: CVPR 26'

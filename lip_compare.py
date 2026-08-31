@@ -16,6 +16,7 @@ Usage in a notebook:
 import os
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -32,16 +33,26 @@ UPPER_LIP_IDX = [61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291,
                  308, 415, 310, 311, 312, 13, 82, 81, 80, 191, 78]
 
 
+def list_images(folder, exts=(".jpg", ".jpeg", ".png")):
+    """All image files directly inside `folder`, sorted for reproducible ordering."""
+    return sorted(
+        str(p) for p in Path(folder).iterdir()
+        if p.is_file() and p.suffix.lower() in exts
+    )
+
+
 def build_sam3_predictor(checkpoint="sam3.pt", conf=0.25):
     overrides = dict(conf=conf, task="segment", mode="predict", model=checkpoint, save=False)
     return SAM3SemanticPredictor(overrides=overrides)
 
 
-def build_landmarker(model_path="face_landmarker.task"):
+def build_landmarker(model_path="face_landmarker.task", max_faces=5):
     # delegate=CPU: mediapipe's default GPU/Metal delegate crashes outside an app bundle on macOS
+    # max_faces>1 so multi-face images can actually be detected as such (and skipped), rather
+    # than silently returning just one of the faces.
     base_options = BaseOptions(model_asset_path=model_path, delegate=BaseOptions.Delegate.CPU)
     return vision.FaceLandmarker.create_from_options(
-        vision.FaceLandmarkerOptions(base_options=base_options, num_faces=1)
+        vision.FaceLandmarkerOptions(base_options=base_options, num_faces=max_faces)
     )
 
 
@@ -54,14 +65,18 @@ def get_sam3_masks(predictor, image_path, prompt):
 
 
 def get_lip_landmarks(landmarker, image_path, indices=UPPER_LIP_IDX):
+    """Returns (img_rgb, pts, n_faces). pts is empty unless exactly one face was found —
+    with 0 or 2+ faces, n_faces tells the caller why, without guessing which face to use."""
     img_bgr = cv2.imread(image_path)
     h, w = img_bgr.shape[:2]
     img_rgb = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
     result = landmarker.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=img_rgb))
-    if not result.face_landmarks:
-        return img_rgb, np.zeros((0, 2))
+    n_faces = len(result.face_landmarks)
+    if n_faces != 1:
+        return img_rgb, np.zeros((0, 2)), n_faces
     lm = result.face_landmarks[0]
-    return img_rgb, np.array([[lm[i].x * w, lm[i].y * h] for i in indices])
+    pts = np.array([[lm[i].x * w, lm[i].y * h] for i in indices])
+    return img_rgb, pts, n_faces
 
 
 def crop_bounds(mask, pts, pad_frac=0.35):
@@ -147,28 +162,56 @@ def make_case_id(image_path, prompt):
     return f"{stem}__{prompt_slug}__{ts}_{short_uid}"
 
 
-def compare_image(sam3, landmarker, image_path, prompt="upper lip"):
+def compare_image(sam3, landmarker, image_path, prompt="upper lip", skip_multi_face=True):
     """Run both models on one image and return (summary_row, df, img_rgb, masks, confs, pts).
 
     summary_row includes a unique "case_id" and "timestamp" so results from separate runs
-    can be told apart once logged (see save_results).
+    can be told apart once logged (see save_results). If skip_multi_face is True (default),
+    images with 0 or 2+ detected faces are skipped without running SAM3 (cheaper, and avoids
+    guessing which face is the cleft case in a multi-face photo).
     """
     case_id = make_case_id(image_path, prompt)
     timestamp = datetime.now(timezone.utc).isoformat()
 
+    # face-landmark check first: cheaper than SAM3, and tells us whether to skip at all
+    img_rgb, pts, n_faces = get_lip_landmarks(landmarker, image_path)
+    if skip_multi_face and n_faces != 1:
+        reason = "no face detected" if n_faces == 0 else f"{n_faces} faces detected"
+        row = {"case_id": case_id, "timestamp": timestamp, "image": image_path, "prompt": prompt,
+               "iou": np.nan, "dice": np.nan, "sam3_mask_px": 0, "landmark_mask_px": 0,
+               "n_sam3_instances": np.nan, "n_landmarks_found": pts.shape[0],
+               "n_faces": n_faces, "skipped_reason": reason}
+        return row, None, img_rgb, np.zeros((0, 0, 0), dtype=bool), np.array([]), pts
+
     masks, confs = get_sam3_masks(sam3, image_path, prompt)
-    img_rgb, pts = get_lip_landmarks(landmarker, image_path)
     if masks.shape[0] == 0 or pts.shape[0] == 0:
         row = {"case_id": case_id, "timestamp": timestamp, "image": image_path, "prompt": prompt,
                "iou": np.nan, "dice": np.nan, "sam3_mask_px": 0, "landmark_mask_px": 0,
-               "n_sam3_instances": masks.shape[0], "n_landmarks_found": pts.shape[0]}
+               "n_sam3_instances": masks.shape[0], "n_landmarks_found": pts.shape[0],
+               "n_faces": n_faces, "skipped_reason": None}
         return row, None, img_rgb, masks, confs, pts
 
     mask_union = np.any(masks, axis=0)
     df, summary = mask_landmark_stats(mask_union, pts, img_rgb.shape[:2])
     row = {"case_id": case_id, "timestamp": timestamp, "image": image_path, "prompt": prompt,
-           **summary, "n_sam3_instances": masks.shape[0], "n_landmarks_found": pts.shape[0]}
+           **summary, "n_sam3_instances": masks.shape[0], "n_landmarks_found": pts.shape[0],
+           "n_faces": n_faces, "skipped_reason": None}
     return row, df, img_rgb, masks, confs, pts
+
+
+def filter_single_face(landmarker, image_paths):
+    """Keep only images where MediaPipe finds exactly one face.
+
+    Cheap pre-filter (landmark detection only, no SAM3) to run before sampling/comparing, so a
+    batch of N images isn't mostly wasted on multi-face photos (e.g. before/after composites)
+    that compare_image would skip anyway.
+    """
+    kept = []
+    for path in image_paths:
+        _, _, n_faces = get_lip_landmarks(landmarker, path)
+        if n_faces == 1:
+            kept.append(path)
+    return kept
 
 
 def compare_images(sam3, landmarker, image_paths, prompt="upper lip"):
@@ -181,14 +224,20 @@ def compare_images(sam3, landmarker, image_paths, prompt="upper lip"):
 
 
 def save_results(df, path=RESULTS_PATH):
-    """Append rows to a persistent CSV log (creates the file, with header, on first call).
+    """Merge rows into a persistent CSV log (creates the file on first call).
 
     Safe to call once per run with the full results_df, or per-case with a single-row DataFrame
-    (e.g. pd.DataFrame([row])) — every row already carries its own unique case_id.
+    (e.g. pd.DataFrame([row])) — every row already carries its own unique case_id. Reads the
+    existing log and concatenates (rather than blindly appending) so that adding a new column
+    later doesn't corrupt older rows with a mismatched column count.
     """
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    write_header = not os.path.exists(path)
-    df.to_csv(path, mode="a", header=write_header, index=False)
+    if os.path.exists(path):
+        existing = pd.read_csv(path)
+        combined = pd.concat([existing, df], ignore_index=True, sort=False)
+    else:
+        combined = df
+    combined.to_csv(path, index=False)
     return path
 
 
