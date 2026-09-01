@@ -14,10 +14,14 @@ involved). Its output is **dense**: one boolean pixel mask per detected instance
 `masks: np.ndarray[bool]` of shape `(n_instances, H, W)`, plus a `confs: np.ndarray[float]` of
 per-instance confidence scores.
 
+Use: https://docs.ultralytics.com/models/sam-3
+
 **MediaPipe** (`get_lip_landmarks`, via `FaceLandmarker`) instead returns **sparse** geometry: 22
 specific `(x, y)` pixel coordinates (`UPPER_LIP_IDX`) tracing the upper-lip contour of its 478-point
 face mesh — `pts: np.ndarray[float]` of shape `(22, 2)`. It says nothing about any pixel that isn't
 one of those 22 points.
+
+**Comparison**
 
 A `(H, W)` grid and a `(22, 2)` point list aren't directly comparable, so `mask_landmark_stats`
 converts the landmark points into a mask too:
