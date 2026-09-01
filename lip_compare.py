@@ -28,7 +28,15 @@ from mediapipe.tasks.python import vision, BaseOptions
 from ultralytics.models.sam import SAM3SemanticPredictor
 
 RESULTS_PATH = "results/comparison_log.csv"
+
+# config.yaml is hand-edited (sam3/landmarker/dataset settings) and never written by this module,
+# so comments in it are never at risk of being silently dropped by a yaml.safe_dump round-trip.
 CONFIG_PATH = "config.yaml"
+
+# single_face_images.yaml is machine-managed (written by get_single_face_images) and safe to
+# delete/regenerate at any time; kept separate from config.yaml so rewriting it can never touch
+# (and silently strip comments from) the hand-edited file.
+CACHE_PATH = ".cache/single_face_images.yaml"
 
 # MediaPipe FaceMesh upper-lip contour indices (outer + inner)
 UPPER_LIP_IDX = [61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291,
@@ -43,7 +51,13 @@ def list_images(folder, exts=(".jpg", ".jpeg", ".png")):
     )
 
 
-def build_sam3_predictor(checkpoint="sam3.pt", conf=0.25):
+def build_sam3_predictor(checkpoint=None, conf=None, config_path=CONFIG_PATH):
+    """Build the SAM3 predictor. Any argument left as None falls back to config.yaml's `sam3:`
+    section (see the checked-in config.yaml for the available keys and their defaults)."""
+    cfg = load_config(config_path).get("sam3", {})
+    checkpoint = checkpoint if checkpoint is not None else cfg.get("checkpoint", "sam3.pt")
+    conf = conf if conf is not None else cfg.get("conf", 0.25)
+
     # Ultralytics predictors are configured via an "overrides" dict rather than kwargs directly
     overrides = dict(
         conf=conf,             # minimum confidence for a detected region to be kept
@@ -55,7 +69,14 @@ def build_sam3_predictor(checkpoint="sam3.pt", conf=0.25):
     return SAM3SemanticPredictor(overrides=overrides)  # builds + loads the model on construction
 
 
-def build_landmarker(model_path="face_landmarker.task", max_faces=5):
+def build_landmarker(model_path=None, max_faces=None, config_path=CONFIG_PATH):
+    """Build the MediaPipe FaceLandmarker. Any argument left as None falls back to config.yaml's
+    `landmarker:` section (see the checked-in config.yaml for the available keys and their
+    defaults)."""
+    cfg = load_config(config_path).get("landmarker", {})
+    model_path = model_path if model_path is not None else cfg.get("model_path", "face_landmarker.task")
+    max_faces = max_faces if max_faces is not None else cfg.get("max_faces", 5)
+
     # delegate=CPU: mediapipe's default GPU/Metal delegate crashes outside an app bundle on macOS
     # max_faces>1 so multi-face images can actually be detected as such (and skipped), rather
     # than silently returning just one of the faces.
@@ -229,36 +250,45 @@ def filter_single_face(landmarker, image_paths):
 
 
 def load_config(path=CONFIG_PATH):
-    """Load config.yaml (dataset settings, cached single-face image list, ...). {} if missing."""
+    """Load the hand-edited config.yaml (sam3/landmarker/dataset settings, ...). {} if missing."""
     if not os.path.exists(path):
         return {}
     with open(path) as f:
         return yaml.safe_load(f) or {}
 
 
-def save_config(config, path=CONFIG_PATH):
+def load_cache(path=CACHE_PATH):
+    """Load the machine-managed single-face-image cache. {} if missing."""
+    if not os.path.exists(path):
+        return {}
+    with open(path) as f:
+        return yaml.safe_load(f) or {}
+
+
+def save_cache(cache, path=CACHE_PATH):
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     with open(path, "w") as f:
-        yaml.safe_dump(config, f, sort_keys=False)
+        yaml.safe_dump(cache, f, sort_keys=False)
     return path
 
 
 def get_single_face_images(landmarker, image_paths, dataset_key="default",
-                            config_path=CONFIG_PATH, force_refresh=False):
-    """Single-face image paths for this set, from config.yaml's cache when available.
+                            cache_path=CACHE_PATH, force_refresh=False):
+    """Single-face image paths for this set, from the cache file when available.
 
     The face-count scan (filter_single_face) only needs to run once per dataset: the result is
-    cached in config.yaml under single_face_images[dataset_key] and reused on later calls,
-    instead of re-scanning every image on every run. Pass force_refresh=True (e.g. after adding
-    new images to the dataset) to redo the scan and overwrite the cached list.
+    cached under single_face_images[dataset_key] in CACHE_PATH and reused on later calls, instead
+    of re-scanning every image on every run. Pass force_refresh=True (e.g. after adding new images
+    to the dataset) to redo the scan and overwrite the cached list.
     """
-    config = load_config(config_path)
-    cached = config.setdefault("single_face_images", {})
+    cache = load_cache(cache_path)
+    cached = cache.setdefault("single_face_images", {})
     if not force_refresh and dataset_key in cached:
         return cached[dataset_key]
 
     single_face = filter_single_face(landmarker, image_paths)
     cached[dataset_key] = single_face
-    save_config(config, config_path)
+    save_cache(cache, cache_path)
     return single_face
 
 

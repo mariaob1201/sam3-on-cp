@@ -24,3 +24,6 @@ old-version/
 
 # cleft-lip reference images (identifiable, kept local-only)
 data/
+
+# machine-managed cache (regenerable from data/ + config.yaml; config.yaml itself IS tracked)
+.cache/
