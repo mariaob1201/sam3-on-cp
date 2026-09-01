@@ -14,7 +14,9 @@ involved). Its output is **dense**: one boolean pixel mask per detected instance
 `masks: np.ndarray[bool]` of shape `(n_instances, H, W)`, plus a `confs: np.ndarray[float]` of
 per-instance confidence scores.
 
-Use: https://docs.ultralytics.com/models/sam-3
+Use: 
+- https://sam3ai.com/download/ (*being the choise for implementation)
+- https://docs.ultralytics.com/models/sam-3
 
 **MediaPipe** (`get_lip_landmarks`, via `FaceLandmarker`) instead returns **sparse** geometry: 22
 specific `(x, y)` pixel coordinates (`UPPER_LIP_IDX`) tracing the upper-lip contour of its 478-point
