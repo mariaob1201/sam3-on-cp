@@ -21,12 +21,14 @@ from pathlib import Path
 import cv2
 import numpy as np
 import pandas as pd
+import yaml
 import matplotlib.pyplot as plt
 import mediapipe as mp
 from mediapipe.tasks.python import vision, BaseOptions
 from ultralytics.models.sam import SAM3SemanticPredictor
 
 RESULTS_PATH = "results/comparison_log.csv"
+CONFIG_PATH = "config.yaml"
 
 # MediaPipe FaceMesh upper-lip contour indices (outer + inner)
 UPPER_LIP_IDX = [61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291,
@@ -224,6 +226,40 @@ def filter_single_face(landmarker, image_paths):
         if n_faces == 1:
             kept.append(path)
     return kept
+
+
+def load_config(path=CONFIG_PATH):
+    """Load config.yaml (dataset settings, cached single-face image list, ...). {} if missing."""
+    if not os.path.exists(path):
+        return {}
+    with open(path) as f:
+        return yaml.safe_load(f) or {}
+
+
+def save_config(config, path=CONFIG_PATH):
+    with open(path, "w") as f:
+        yaml.safe_dump(config, f, sort_keys=False)
+    return path
+
+
+def get_single_face_images(landmarker, image_paths, dataset_key="default",
+                            config_path=CONFIG_PATH, force_refresh=False):
+    """Single-face image paths for this set, from config.yaml's cache when available.
+
+    The face-count scan (filter_single_face) only needs to run once per dataset: the result is
+    cached in config.yaml under single_face_images[dataset_key] and reused on later calls,
+    instead of re-scanning every image on every run. Pass force_refresh=True (e.g. after adding
+    new images to the dataset) to redo the scan and overwrite the cached list.
+    """
+    config = load_config(config_path)
+    cached = config.setdefault("single_face_images", {})
+    if not force_refresh and dataset_key in cached:
+        return cached[dataset_key]
+
+    single_face = filter_single_face(landmarker, image_paths)
+    cached[dataset_key] = single_face
+    save_config(config, config_path)
+    return single_face
 
 
 def compare_images(sam3, landmarker, image_paths, prompt="upper lip"):
