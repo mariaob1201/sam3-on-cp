@@ -42,8 +42,15 @@ def list_images(folder, exts=(".jpg", ".jpeg", ".png")):
 
 
 def build_sam3_predictor(checkpoint="sam3.pt", conf=0.25):
-    overrides = dict(conf=conf, task="segment", mode="predict", model=checkpoint, save=False)
-    return SAM3SemanticPredictor(overrides=overrides)
+    # Ultralytics predictors are configured via an "overrides" dict rather than kwargs directly
+    overrides = dict(
+        conf=conf,             # minimum confidence for a detected region to be kept
+        task="segment",        # produce masks, not just boxes
+        mode="predict",        # inference mode (vs. train/val)
+        model=checkpoint,      # local .pt checkpoint file to load
+        save=False,            # don't write annotated images to disk automatically
+    )
+    return SAM3SemanticPredictor(overrides=overrides)  # builds + loads the model on construction
 
 
 def build_landmarker(model_path="face_landmarker.task", max_faces=5):
@@ -57,10 +64,14 @@ def build_landmarker(model_path="face_landmarker.task", max_faces=5):
 
 
 def get_sam3_masks(predictor, image_path, prompt):
-    predictor.set_image(image_path)
-    r = predictor(text=[prompt])[0]
+    predictor.set_image(image_path)  # load + preprocess the image into the model
+    r = predictor(text=[prompt])[0]  # run inference with the text prompt; [0] = this one image's result
     if r.masks is None or len(r.masks.data) == 0:
+        # no region matched the prompt above the confidence threshold
         return np.zeros((0, 0, 0), dtype=bool), np.array([])
+    # r.masks.data: one boolean mask per detected instance, shape (n_instances, H, W)
+    # r.boxes.conf: each instance's confidence score, same order as the masks
+    # .cpu().numpy(): move off the inference device (mps/cuda) to a plain numpy array
     return r.masks.data.cpu().numpy().astype(bool), r.boxes.conf.cpu().numpy()
 
 
@@ -133,7 +144,8 @@ def mask_landmark_stats(mask_union, pts, img_shape, landmark_ids=UPPER_LIP_IDX):
     })
     summary = {
         "iou": iou, "dice": dice,
-        "sam3_mask_px": int(mask_union.sum()), "landmark_mask_px": int(lm_mask.sum()),
+        "sam3_mask_px": int(mask_union.sum()), 
+        "landmark_mask_px": int(lm_mask.sum()),
     }
     return df, summary
 
